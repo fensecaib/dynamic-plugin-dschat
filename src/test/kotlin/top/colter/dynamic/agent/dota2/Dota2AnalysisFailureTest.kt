@@ -40,9 +40,10 @@ class Dota2AnalysisFailureTest {
     private inner class Fixture(status: Int, content: String) : AutoCloseable {
         val dir: Path = Files.createTempDirectory("dota-analysis-failure-")
         val cache = CacheUtils(dir)
-        val service = Dota2Service(dir.toFile(), cache)
         val calls = AtomicInteger()
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        private val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val service = Dota2Service(dir.toFile(), cache, baseUrl)
         private var globalIcon: Image? = null
         val client: DeepSeekClient
 
@@ -69,7 +70,7 @@ class Dota2AnalysisFailureTest {
                 exchange.close()
             }
             server.start()
-            client = DeepSeekClient("local-test-key", "http://127.0.0.1:${server.address.port}/chat", maxRetries = 0)
+            client = DeepSeekClient("local-test-key", "$baseUrl/chat", maxRetries = 0)
         }
 
         private fun setField(name: String, value: Any) {

@@ -20,6 +20,8 @@ import top.colter.dynamic.agent.util.AgentDiagnostics
 import top.colter.dynamic.agent.ds.ApiCallException
 import java.io.File
 import java.io.IOException
+import java.net.URI
+import java.net.URISyntaxException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -31,7 +33,8 @@ class Dota2Service(
     internal val apiBase: String = "https://api.opendota.com/api",
 ) {
     internal val reportTasks = Dota2ReportTaskGate()
-    internal val overviewDetails = OverviewDetailCache()
+    internal val overviewDetails = Dota2LookupCache<JsonObject>(32)
+    private val reportAvatarUrls = Dota2LookupCache<String>(256)
 
     private fun Exception.rethrowIfCancellation() {
         if (this is CancellationException) throw this
@@ -39,6 +42,11 @@ class Dota2Service(
 
     companion object {
         private const val CDN_BASE = "https://cdn.cloudflare.steamstatic.com"
+        private const val REPORT_AVATAR_TIMEOUT_SECONDS = 3L
+        private val steamAvatarHosts = setOf(
+            "avatars.steamstatic.com", "avatars.akamai.steamstatic.com", "avatars.cloudflare.steamstatic.com",
+            "steamcdn-a.akamaihd.net",
+        )
         private val itemFields = (0..5).map { "item_$it" } + "item_neutral"
         private val backpackFields = (0..2).map { "backpack_$it" }
         // 模型约定的「英雄(玩家)」题头；昵称本身可以含空格、冒号或括号。
@@ -101,6 +109,7 @@ $dota2RoastStyle
     private val itemIconPaths = mutableMapOf<Int, String>()
     private val constantsMutex = Mutex()
     private val reportAssetPermits = Semaphore(6)
+    private val reportProfilePermits = Semaphore(4)
     @Volatile
     private var heroConstantsLoaded = false
     @Volatile
@@ -166,7 +175,9 @@ $dota2RoastStyle
 
     // ── API calls ────────────────────────────────
 
-    private suspend fun requestData(path: String, params: Map<String, String> = emptyMap()): JsonElement? {
+    private suspend fun requestData(
+        path: String, params: Map<String, String> = emptyMap(), timeoutSec: Long = 30,
+    ): JsonElement? {
         val operation = when {
             path.endsWith("/recentMatches") -> "recent_matches"
             path.startsWith("/players/") -> "player_profile"
@@ -174,7 +185,7 @@ $dota2RoastStyle
         }
         return AgentDiagnostics.stage("opendota_$operation") {
             val response = try {
-                HttpUtils.httpGetAsync("$apiBase$path", params = params)
+                HttpUtils.httpGetAsync("$apiBase$path", params = params, timeoutSec = timeoutSec)
             } catch (e: java.io.IOException) {
                 AgentDiagnostics.event("agent_data", "failed", mapOf("operation" to operation,
                     "category" to if (e is java.net.http.HttpTimeoutException) "network_timeout" else "network_error"), warning = true)
@@ -301,14 +312,16 @@ $dota2RoastStyle
         return cache.getOrDownloadImage("$CDN_BASE$path", CacheType.ICON_ITEM) { downloadBytes(it) }
     }
 
-    suspend fun loadSteamAvatar(url: String): Image? {
+    suspend fun loadSteamAvatar(url: String): Image? = loadSteamAvatar(url, 30)
+
+    private suspend fun loadSteamAvatar(url: String, timeoutSec: Long): Image? {
         if (url.isBlank()) return null
-        return cache.getOrDownloadImage(url, CacheType.ICON_AVATAR) { downloadBytes(it) }
+        return cache.getOrDownloadImage(url, CacheType.ICON_AVATAR) { downloadBytes(it, timeoutSec) }
     }
 
-    private suspend fun downloadBytes(url: String): ByteArray? {
+    private suspend fun downloadBytes(url: String, timeoutSec: Long = 30): ByteArray? {
         return try {
-            val resp = HttpUtils.httpGetBytesAsync(url)
+            val resp = HttpUtils.httpGetBytesAsync(url, timeoutSec)
             if (resp.statusCode() in 200..299 && resp.body().size > 512) resp.body() else null
         } catch (e: Exception) {
             e.rethrowIfCancellation()
@@ -636,6 +649,7 @@ $dota2RoastStyle
 
     private suspend fun prepareReportAssets(matchJson: JsonObject): Dota2ReportAssets {
         val players = matchJson["players"]?.jsonArray.orEmpty().map { it.jsonObject }
+        val avatarAccountIds = players.mapNotNull(::reportAvatarAccountId).distinct()
         val equipmentFields = itemFields + backpackFields
         val keys = buildList {
             players.forEach { p ->
@@ -650,7 +664,11 @@ $dota2RoastStyle
         try {
             return coroutineScope {
                 val aghs = async { ensureAghsIcons() }
-                val loaded = keys.map { key -> async {
+                val pendingAvatarUrls = avatarAccountIds.map { id -> async {
+                    val url = reportAvatarUrls.get(id) ?: reportProfilePermits.withPermit { reportAvatarUrl(id) }
+                    url?.let { id to it }
+                } }
+                val pendingIcons = keys.map { key -> async {
                     reportAssetPermits.withPermit {
                         val image = try {
                             if (key.first) loadHeroIcon(key.second) else loadItemIcon(key.second)
@@ -658,14 +676,46 @@ $dota2RoastStyle
                         if (image != null) allocated.add(image)
                         key to image
                     }
-                } }.awaitAll()
+                } }
+                val accountsByAvatarUrl = pendingAvatarUrls.awaitAll().filterNotNull().groupBy({ it.second }, { it.first })
+                val avatars = accountsByAvatarUrl.map { (url, accountIds) -> async {
+                    reportAssetPermits.withPermit {
+                        val image = try {
+                            loadSteamAvatar(url, REPORT_AVATAR_TIMEOUT_SECONDS)
+                        } catch (_: IOException) { null } ?: return@withPermit emptyList()
+                        allocated.add(image)
+                        accountIds.map { it to image }
+                    }
+                } }.awaitAll().flatten().toMap()
+                val loaded = pendingIcons.awaitAll()
                 aghs.await()
                 Dota2ReportAssets(
                     loaded.filter { it.first.first }.associate { it.first.second to it.second },
                     loaded.filter { !it.first.first }.associate { it.first.second to it.second },
+                    avatars = avatars,
                 )
             }.also { completed = true }
         } finally { if (!completed) allocated.forEach { it.close() } }
+    }
+
+    private fun reportAvatarAccountId(player: JsonObject): Long? {
+        if (playerDisplayName(player) == ANONYMOUS_PLAYER_NAME) return null
+        return (player["account_id"] as? JsonPrimitive)?.longOrNull?.takeIf { it in 1L until UInt.MAX_VALUE.toLong() }
+    }
+
+    private suspend fun reportAvatarUrl(accountId: Long): String? {
+        val player = try {
+            requestData("/players/$accountId", timeoutSec = REPORT_AVATAR_TIMEOUT_SECONDS) as? JsonObject
+        } catch (_: OpenDotaApiException) { null }
+        val profile = player?.get("profile") as? JsonObject ?: return null
+        return sequenceOf("avatarmedium", "avatarfull", "avatar")
+            .mapNotNull { (profile[it] as? JsonPrimitive)?.contentOrNull }
+            .firstOrNull { url ->
+                val uri = try { URI(url) } catch (_: URISyntaxException) { return@firstOrNull false }
+                uri.scheme.equals("https", ignoreCase = true) && uri.host?.lowercase() in steamAvatarHosts &&
+                    (uri.port == -1 || uri.port == 443) && uri.userInfo == null
+            }
+            ?.also { reportAvatarUrls.put(accountId, it) }
     }
 
     internal suspend fun buildReport(
@@ -780,6 +830,7 @@ $dota2RoastStyle
             aghsShardIcon = getAghsIcon(hasShard, true),
             rankTier = obj["rank_tier"]?.jsonPrimitive?.intOrNull ?: 0,
             rankName = rankName(obj["rank_tier"]?.jsonPrimitive?.intOrNull ?: 0),
+            steamAvatar = assets?.let { reportAvatarAccountId(obj)?.let(it.avatars::get) },
         )
     }
 

@@ -93,20 +93,6 @@ internal fun buildOverviewSnapshot(accountId: Long, profile: JsonObject?, recent
     return OverviewSnapshot(accountId, name, rows, avatar)
 }
 
-/** Bounded, short-lived cache of successful immutable JSON. Never cache failures/private-player misses. */
-internal class OverviewDetailCache {
-    private val entries = LinkedHashMap<Long, Pair<Long, JsonObject>>()
-    @Synchronized fun get(id: Long): JsonObject? {
-        val value = entries[id] ?: return null
-        if (System.nanoTime() - value.first > 300_000_000_000L) { entries.remove(id); return null }
-        return value.second
-    }
-    @Synchronized fun put(id: Long, value: JsonObject) {
-        entries[id] = System.nanoTime() to value
-        while (entries.size > 32) entries.remove(entries.keys.first())
-    }
-}
-
 internal suspend fun Dota2Service.getOverviewSnapshot(accountId: Long): OverviewSnapshot = coroutineScope {
     val profile = async { try {
         val response = HttpUtils.httpGetAsync("$apiBase/players/$accountId")

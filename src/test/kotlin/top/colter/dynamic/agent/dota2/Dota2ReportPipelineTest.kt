@@ -57,18 +57,13 @@ class Dota2ReportPipelineTest {
 
     @Test fun `parallel pipeline preserves model request text and rendered report`() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("dota-pipeline-test")
-        val service = Dota2Service(dir.toFile(), CacheUtils(dir))
-        // 仅测试夹具预置常量和资源，所有外部请求都由本地模拟模型接口替代。
-        fun setField(name: String, value: Any) { Dota2Service::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value) }
         val icon = Surface.makeRasterN32Premul(64, 40).use { s -> s.canvas.clear(Color.BLUE); s.makeImageSnapshot() }
         val bytes = icon.encodeToData()!!.use { it.bytes }
         val cache = CacheUtils(dir)
         cache.cacheFile(CacheType.ICON_HERO, "hero.png").writeBytes(bytes)
         cache.cacheFile(CacheType.ICON_ITEM, "item.png").writeBytes(bytes)
-        setField("heroConstantsLoaded", true); setField("itemConstantsLoaded", true)
-        setField("heroIconPaths", mutableMapOf(11 to "/hero.png", 8 to "/hero.png"))
-        setField("itemIconPaths", mutableMapOf(2 to "/item.png"))
-        listOf("aghsScepterYes", "aghsScepterNo", "aghsShardYes", "aghsShardNo").forEach { setField(it, icon) }
+        val avatarFile = "0123456789abcdef0123456789abcdef01234567_medium.jpg"
+        cache.cacheFile(CacheType.ICON_AVATAR, avatarFile).writeBytes(bytes)
         val match = buildJsonObject {
             put("match_id", 2001L); put("radiant_win", true); put("duration", 2400)
             putJsonArray("players") {
@@ -78,10 +73,41 @@ class Dota2ReportPipelineTest {
                     put("gold_per_min", 600); put("item_0", 2); put("item_1", 2); put("backpack_0", 2); put("backpack_2", 2)
                     put("item_5", 999); put("item_neutral", 998)
                 })
+                add(buildJsonObject {
+                    put("account_id", 3); put("hero_id", 26); put("personaname", ANONYMOUS_PLAYER_NAME)
+                    put("isRadiant", true)
+                })
+                add(buildJsonObject {
+                    put("account_id", 4); put("hero_id", 21); put("personaname", "C")
+                    put("isRadiant", false)
+                })
             }
         }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val apiBase = "http://127.0.0.1:${server.address.port}"
+        val service = Dota2Service(dir.toFile(), cache, apiBase)
+        fun setField(name: String, value: Any) { Dota2Service::class.java.getDeclaredField(name).apply { isAccessible = true }.set(service, value) }
+        setField("heroConstantsLoaded", true); setField("itemConstantsLoaded", true)
+        setField("heroIconPaths", mutableMapOf(11 to "/hero.png", 8 to "/hero.png"))
+        setField("itemIconPaths", mutableMapOf(2 to "/item.png"))
+        listOf("aghsScepterYes", "aghsScepterNo", "aghsShardYes", "aghsShardNo").forEach { setField(it, icon) }
         val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val profileRequests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        server.createContext("/players/") { exchange ->
+            val accountId = exchange.requestURI.path.substringAfterLast('/')
+            profileRequests.add(accountId)
+            exchange.use {
+                if (accountId == "1" || accountId == "4") {
+                    val profile = buildJsonObject {
+                        putJsonObject("profile") { put("avatarmedium", "https://avatars.steamstatic.com/$avatarFile") }
+                    }.toString().toByteArray()
+                    it.sendResponseHeaders(200, profile.size.toLong())
+                    it.responseBody.write(profile)
+                } else {
+                    it.sendResponseHeaders(503, -1)
+                }
+            }
+        }
         val analysis = "[战犯]\n主宰(B): 本场发挥欠佳。\n[MVP]\n影魔(A): 本场发挥出色。"
         server.createContext("/chat") { exchange ->
             requests.add(exchange.requestBody.readBytes().toString(Charsets.UTF_8))
@@ -93,15 +119,20 @@ class Dota2ReportPipelineTest {
         }
         server.start()
         try {
-            val client = DeepSeekClient("test", "http://127.0.0.1:${server.address.port}/chat")
+            val client = DeepSeekClient("test", "$apiBase/chat")
             val originalAnalysis = service.analyzeMatch(1, match, client, "same-model")
             val original = service.buildReport(match, originalAnalysis, true)
             try {
-                service.generateMatchReport(match, 1, client, "same-model", true).use { generated ->
+                val avatar = service.generateMatchReport(match, 1, client, "same-model", true).use { generated ->
                     assertEquals(originalAnalysis, generated.analysis)
                     assertEquals(requests[0], requests[1])
+                    assertEquals(listOf("1", "2", "4"), profileRequests.sorted())
                     assertSame(generated.report.players[0].items[0], generated.report.players[1].items[0])
                     val player = generated.report.players.first()
+                    val loadedAvatar = assertNotNull(player.steamAvatar)
+                    assertNull(generated.report.players[1].steamAvatar)
+                    assertNull(generated.report.players[2].steamAvatar)
+                    assertSame(loadedAvatar, generated.report.players[3].steamAvatar)
                     assertEquals(listOf(2, 2, 0, 0, 0, 999, 998), player.itemIds)
                     assertEquals(listOf(2, 0, 2), player.backpackIds)
                     assertNull(player.items[5])
@@ -109,10 +140,13 @@ class Dota2ReportPipelineTest {
                     assertNull(generated.report.players[0].backpackItems[1])
                     assertNotNull(generated.report.players[0].backpackItems[2])
                     fun png(image: Image): ByteArray = image.use { it.encodeToData()!!.use { encoded -> encoded.bytes } }
+                    val withoutAvatars = generated.report.copy(players = generated.report.players.map { it.copy(steamAvatar = null) })
                     val expected = png(assertNotNull(dota2MatchDraw(original, ImageConfig())))
-                    val actual = png(assertNotNull(dota2MatchDraw(generated.report, ImageConfig())))
+                    val actual = png(assertNotNull(dota2MatchDraw(withoutAvatars, ImageConfig())))
                     assertContentEquals(expected, actual)
+                    loadedAvatar
                 }
+                assertTrue(avatar.isClosed)
                 // 两种模式同时准备请求也不会修改共享客户端；只有 thinking 字段不同。
                 listOf(Dota2ReportMode.DEEP, Dota2ReportMode.NORMAL).map { mode ->
                     async {
@@ -121,6 +155,7 @@ class Dota2ReportPipelineTest {
                         }
                     }
                 }.awaitAll()
+                assertEquals(listOf("1", "2", "2", "2", "4"), profileRequests.sorted())
                 val bodies = requests.map { Json.parseToJsonElement(it).jsonObject }
                 assertEquals("disabled", bodies[0]["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
                 assertEquals(setOf("enabled", "disabled"), bodies.drop(2).map {

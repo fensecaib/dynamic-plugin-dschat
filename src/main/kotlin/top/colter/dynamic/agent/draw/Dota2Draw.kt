@@ -33,6 +33,7 @@ internal const val inset = 28f
 internal const val pageInner = pageWidth - inset * 2
 private const val cardWidth = 216f
 private const val cardHeight = 394f
+private const val mainItemWidth = 50f
 private const val gap = 12f
 private const val headerHeight = 152f
 private const val teamHeaderHeight = 60f
@@ -199,13 +200,15 @@ private fun Dota2ReportCanvas.playerCard(p: Dota2PlayerCard) {
     } finally {
         canvas.restoreToCount(save)
     }
-    text(p.heroName, 10f, 69f, 194f, 22f, heroText, true)
+    val avatarX = cardWidth - 10f - mainItemWidth
+    text(p.heroName, 10f, 69f, if (p.steamAvatar == null) 194f else avatarX - 16f, 22f, heroText, true)
     chip("Lv ${p.level}", 9f, 9f, 47f, hexColor("D9202020"), Color.WHITE)
     when {
         p.isMvp -> chip("MVP", 155f, 9f, 51f, goldInk, C_GOLD)
         p.isSvp -> chip("SVP", 155f, 9f, 51f, hexColor("233547"), C_ASSIST)
         p.isCriminal -> chip("战犯", 155f, 9f, 51f, hexColor("482D29"), C_RED)
     }
+    p.steamAvatar?.let { steamAvatar(it, avatarX, 35f) }
     val anonymous = isAnonymousDota2PlayerName(p.name)
     val rank = if (anonymous) "" else p.rankName
     val identityBaseline = 122f
@@ -231,7 +234,7 @@ private fun Dota2ReportCanvas.inventory(p: Dota2PlayerCard) {
     text("主装备", 10f, 4f, 140f, 12f, C_TXT2)
     text("背包", 171f, 4f, 35f, 12f, C_TXT2, align = Alignment.CENTER)
     repeat(6) { i ->
-        item(p.items.getOrNull(i), p.itemIds.getOrNull(i), 10f + (i % 3) * 53f, 23f + (i / 3) * 37f, 50f, 35f)
+        item(p.items.getOrNull(i), p.itemIds.getOrNull(i), 10f + (i % 3) * 53f, 23f + (i / 3) * 37f, mainItemWidth, 35f)
     }
     repeat(3) { i ->
         item(p.backpackItems.getOrNull(i), p.backpackIds.getOrNull(i), 173f, 23f + i * 25f, 31f, 22f)
@@ -241,6 +244,11 @@ private fun Dota2ReportCanvas.inventory(p: Dota2PlayerCard) {
     item(p.items.getOrNull(6), p.itemIds.getOrNull(6), 41f, 107f, 25f, 25f, round = true)
     upgrade("神杖", p.hasAghsScepter, p.aghsScepterIcon, 87f, C_ASSIST)
     upgrade("魔晶", p.hasAghsShard, p.aghsShardIcon, 152f, hexColor("D4B8EF"))
+}
+
+private fun Dota2ReportCanvas.steamAvatar(avatar: Image, x: Float, y: Float) {
+    box(x - 1f, y - 1f, mainItemWidth + 2f, mainItemWidth + 2f, ink, 6f)
+    image(avatar, x, y, mainItemWidth, mainItemWidth, 5f)
 }
 
 internal fun Dota2ReportCanvas.playerId(name: String, x: Float, baseline: Float, width: Float) {
@@ -313,8 +321,11 @@ private fun Dota2ReportCanvas.reviewPlayerCard(review: Review, p: Dota2PlayerCar
     p.heroIcon?.let { image(it, 6f, 6f, 96f, 72f, 4f) }
     box(6f, 55f, 96f, 23f, ink, 3f)
     text(review.tag, 6f, 57f, 96f, 14f, review.color, true, Alignment.CENTER)
-    text(p.heroName, 114f, 5f, 206f, 20f, heroText, true)
-    playerId(normalizeDota2PlayerName(p.name), 114f, 47f, 206f)
+    val avatarX = reviewCardWidth - 10f - mainItemWidth
+    val nameWidth = if (p.steamAvatar == null) 206f else avatarX - 120f
+    text(p.heroName, 114f, 5f, nameWidth, 20f, heroText, true)
+    playerId(normalizeDota2PlayerName(p.name), 114f, 47f, nameWidth)
+    p.steamAvatar?.let { steamAvatar(it, avatarX, 6f) }
     textOnBaseline("K/D/A", 114f, 72f, 36f, 11f, C_DIM)
     textOnBaseline("${p.kills}/${p.deaths}/${p.assists}", 153f, 72f, 84f, 16f, C_TXT, true)
     textOnBaseline("经济", 237f, 72f, 26f, 11f, C_DIM)
