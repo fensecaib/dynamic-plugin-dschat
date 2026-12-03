@@ -1,9 +1,16 @@
 package top.colter.dynamic.agent.dota2
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import top.colter.dynamic.agent.ds.ApiCallException
 import top.colter.dynamic.agent.util.AgentDiagnostics
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** User-facing failure text is selected locally; never forward upstream bodies or exception causes. */
 internal class DotaAnalysisUnavailableException(
@@ -35,10 +42,22 @@ internal fun analysisUnavailable(error: Throwable? = null, category: String = "a
 /** Leaves room for data queries and final delivery inside QQ's passive reply window. */
 internal suspend fun <T> withDotaAnalysisBudget(timeoutMillis: Long = 180_000, block: suspend () -> T): T {
     require(timeoutMillis > 0)
-    val completed = withTimeoutOrNull(timeoutMillis) { CompletedAnalysis(block()) }
+    val remaining = remainingDotaAnalysisMillis()?.coerceAtMost(timeoutMillis) ?: timeoutMillis
+    val deadline = DotaAnalysisDeadline(TimeSource.Monotonic.markNow() + remaining.milliseconds)
+    val completed = withTimeoutOrNull(timeoutMillis) {
+        withContext(deadline) { CompletedAnalysis(block()) }
+    }
     if (completed != null) return completed.value
     AgentDiagnostics.event("agent_analysis", "unavailable", mapOf("category" to "analysis_timeout", "budget_ms" to timeoutMillis), warning = true)
     throw analysisUnavailable(category = "analysis_timeout")
+}
+
+internal suspend fun remainingDotaAnalysisMillis(): Long? =
+    currentCoroutineContext()[DotaAnalysisDeadline]?.remainingMillis()
+
+private class DotaAnalysisDeadline(private val end: TimeMark) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<DotaAnalysisDeadline>
+    fun remainingMillis() = (-end.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
 }
 
 private class CompletedAnalysis<T>(val value: T)

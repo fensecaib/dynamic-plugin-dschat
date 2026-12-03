@@ -8,6 +8,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import top.colter.dynamic.agent.config.isOfficialDeepSeekEndpoint
 import top.colter.dynamic.agent.util.AgentDiagnostics
 import top.colter.dynamic.agent.util.HttpUtils
 import java.net.URI
@@ -23,6 +24,7 @@ class DeepSeekClient(
     requestTimeoutSeconds: Long = 120,
     maxRetries: Int = 2,
 ) {
+    internal val supportsNativeJsonMode = isOfficialDeepSeekEndpoint(apiUrl)
     private val requestTimeoutSeconds = requestTimeoutSeconds.coerceAtLeast(1)
     private val defaultRetries = maxRetries.coerceAtLeast(0)
     // Keep the credential and conversation body on the explicitly configured endpoint.

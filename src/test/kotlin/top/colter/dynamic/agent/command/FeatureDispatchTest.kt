@@ -420,7 +420,14 @@ class FeatureDispatchTest {
                 val body = when {
                     path == "/model" && modelStatus == 200 -> """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"测试回答"}}]}"""
                     path == "/model" -> "private-upstream-body"
-                    path.startsWith("/opendota/matches/") -> """{"match_id":9044880093,"radiant_win":true,"players":[{"account_id":100000001,"hero_id":0,"isRadiant":true},{"account_id":2,"hero_id":0,"isRadiant":false}]}"""
+                    path.startsWith("/opendota/matches/") -> """
+                        {"match_id":9044880093,"radiant_win":true,"players":[
+                            {"account_id":100000001,"hero_id":11,"isRadiant":true,"kills":10,"deaths":2,"assists":2},
+                            {"account_id":2,"hero_id":8,"isRadiant":true,"kills":2,"deaths":6,"assists":8},
+                            {"account_id":3,"hero_id":21,"isRadiant":false,"kills":6,"deaths":5,"assists":2},
+                            {"account_id":4,"hero_id":26,"isRadiant":false,"kills":2,"deaths":7,"assists":6}
+                        ]}
+                    """.trimIndent()
                     path.endsWith("/recentMatches") -> "[]"
                     else -> """{"profile":{"personaname":"Test Player"}}"""
                 }

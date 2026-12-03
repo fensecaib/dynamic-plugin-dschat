@@ -1,6 +1,6 @@
 package top.colter.dynamic.agent.dota2
 
-/** The original match-report voice; shared verbatim with personal reports. */
+/** The original match-report voice retained by personal reports. */
 internal val dota2RoastStyle = """
 === Style Rules ===
 - You are a drill sergeant humiliating a squad that just got wiped. Public execution style. No mercy.

@@ -9,8 +9,15 @@ data class DsAnalysisResult(
     val mvpOrSvpText: String,
     val criminal: String,
     val criminalText: String,
-    val rawResponse: String
+    val rawResponse: String,
+    val standoutPlayerIndex: Int? = null,
+    val criminalPlayerIndex: Int? = null,
 )
+
+internal fun DsAnalysisResult.reviewText(won: Boolean): String = buildString {
+    if (criminalText.isNotBlank()) append("[战犯]\n$criminal：$criminalText\n\n")
+    append("[${if (won) "MVP" else "SVP"}]\n$mvpOrSvp：$mvpOrSvpText")
+}
 
 data class DualAnalyzeResult(
     val radiant: DsAnalysisResult?,

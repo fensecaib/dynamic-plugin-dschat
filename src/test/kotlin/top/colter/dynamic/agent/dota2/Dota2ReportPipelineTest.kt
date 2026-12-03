@@ -52,6 +52,13 @@ class Dota2ReportPipelineTest {
             val resolved = service.buildReport(swapped, explicit, false, assets)
             assertEquals(8, resolved.players.singleOrNull { it.isSvp }?.heroId)
             assertEquals(11, resolved.players.singleOrNull { it.isCriminal }?.heroId)
+
+            val rows = match.getValue("players").jsonArray
+            val reordered = JsonObject(match + ("players" to JsonArray(listOf(2, 0, 1, 3).map(rows::get))))
+            val indexed = radiant.copy(criminal = "影魔(同名)", standoutPlayerIndex = 1, criminalPlayerIndex = 0)
+            val reorderedReport = service.buildFullReport(reordered, DualAnalyzeResult(indexed, dire), assets)
+            assertEquals(8, reorderedReport.players.single { it.isSvp }.heroId)
+            assertEquals(11, reorderedReport.players.single { it.isRadiant && it.isCriminal }.heroId)
         }
     }
 
@@ -76,6 +83,7 @@ class Dota2ReportPipelineTest {
                 add(buildJsonObject {
                     put("account_id", 3); put("hero_id", 26); put("personaname", ANONYMOUS_PLAYER_NAME)
                     put("isRadiant", true)
+                    put("kills", 0); put("deaths", 12); put("assists", 4)
                 })
                 add(buildJsonObject {
                     put("account_id", 4); put("hero_id", 21); put("personaname", "C")
@@ -108,7 +116,7 @@ class Dota2ReportPipelineTest {
                 }
             }
         }
-        val analysis = "[战犯]\n主宰(B): 本场发挥欠佳。\n[MVP]\n影魔(A): 本场发挥出色。"
+        val analysis = """{"standout":"本场发挥出色。— 这笔账记下了。","criminal":"本场发挥欠佳。— 先把账看明白。"}"""
         server.createContext("/chat") { exchange ->
             requests.add(exchange.requestBody.readBytes().toString(Charsets.UTF_8))
             val response = buildJsonObject { putJsonArray("choices") { add(buildJsonObject {

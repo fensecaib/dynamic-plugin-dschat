@@ -78,7 +78,6 @@ class Dota2OverviewTest {
         val s=fixture()
         val normal=overviewRequest(s,OverviewMode.NORMAL,"model");val deep=overviewRequest(s,OverviewMode.DEEP,"model")
         assertEquals(normal.copy(thinking=deep.thinking),deep)
-        assertTrue(Dota2Service.dota2SystemPrompt.contains(dota2RoastStyle))
         assertTrue(normal.messages.first().content!!.contains(dota2RoastStyle))
         assertEquals("disabled",normal.thinking?.type);assertEquals("enabled",deep.thinking?.type)
         assertEquals(123L,overviewAccount(listOf("个人详情"),123))

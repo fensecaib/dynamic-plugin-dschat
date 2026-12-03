@@ -27,6 +27,7 @@ import top.colter.dynamic.agent.dota2.hasDotaBinding
 import top.colter.dynamic.agent.dota2.dotaBindingRequired
 import top.colter.dynamic.agent.dota2.historyTextFallback
 import top.colter.dynamic.agent.dota2.measureDotaStage
+import top.colter.dynamic.agent.dota2.reviewText
 import top.colter.dynamic.agent.ds.DeepSeekClient
 import top.colter.dynamic.agent.chat.prepareChatReply
 import top.colter.dynamic.agent.chat.launchChatReply
@@ -235,7 +236,7 @@ class CommandHandlers(
             dota2Service.generateMatchReport(detail, aid, dsClient, config.api.model, won, mode).use { generated ->
                 val img = measureDotaStage(mid, "draw", mode) { dota2MatchDraw(generated.report, imageConfig, fontRegistry) }
                 if (img != null) return measureDotaStage(mid, "encode", mode) { imageResult(img, "dota2_report_${mid}_${mode.name.lowercase()}.png") }
-                return ok("比赛 #$mid (${if (won) "胜利" else "战败"})\n\n${generated.analysis?.rawResponse ?: "分析失败"}")
+                return ok("比赛 #$mid (${if (won) "胜利" else "战败"})\n\n${generated.analysis?.reviewText(won) ?: "分析失败"}")
             }
         }
 

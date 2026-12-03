@@ -27,6 +27,7 @@ import top.colter.dynamic.agent.dota2.hasDotaBinding
 import top.colter.dynamic.agent.dota2.dotaBindingRequired
 import top.colter.dynamic.agent.dota2.historyTextFallback
 import top.colter.dynamic.agent.dota2.measureDotaStage
+import top.colter.dynamic.agent.dota2.reviewText
 import top.colter.dynamic.agent.ds.DeepSeekClient
 import top.colter.dynamic.agent.chat.prepareChatReply
 import top.colter.dynamic.agent.chat.launchChatReply
@@ -273,7 +274,7 @@ class MessageListener(
                     dota2Service.generateMatchReport(detail, accountId, dsClient, config.api.model, won, mode).use { generated ->
                         val img = measureDotaStage(matchId, "draw", mode) { dota2MatchDraw(generated.report, imageConfig, fontRegistry) }
                         if (img != null) measureDotaStage(matchId, "encode_and_send", mode) { sendImage(target, img, "dota2_report_${matchId}_${mode.name.lowercase()}.png", replyMsgId) }
-                        else sendFinalText(target, "比赛 #$matchId (${if (won) "胜利" else "战败"})\n\n${generated.analysis?.rawResponse ?: "AI 分析暂不可用"}", replyMsgId)
+                        else sendFinalText(target, "比赛 #$matchId (${if (won) "胜利" else "战败"})\n\n${generated.analysis?.reviewText(won) ?: "AI 分析暂不可用"}", replyMsgId)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException || e is OpenDotaApiException || e is DotaAnalysisUnavailableException) throw e
