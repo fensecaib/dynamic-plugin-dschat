@@ -104,7 +104,7 @@
 
 ## 安装
 
-插件 v0.0.15 适配 dynamic-bot v0.0.11 的插件 API 5，使用 `dynamic-bot-core:0.0.7` 编译，声明 `apiVersion: 5.0.0`。
+插件 v0.0.15 使用 `dynamic-bot-core:0.0.9` 编译，声明 `apiVersion: 7.0.0`。请先升级到 [dynamic-bot v0.0.13](https://github.com/Colter23/dynamic-bot/releases/tag/v0.0.13) 或其他支持插件 API 7 的宿主，再替换 DSChat。使用 QQ 官方机器人时，推荐搭配 QQ 插件 v0.0.5。
 
 ```powershell
 .\gradlew.bat fatJar

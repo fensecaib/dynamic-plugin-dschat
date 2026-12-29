@@ -15,8 +15,8 @@ repositories {
 
 dependencies {
     val coroutinesVersion = "1.11.0"
-    // dynamic-bot v0.0.11 使用 core 0.0.7，对应插件 API 5.0.0，与 plugin.yml 保持一致。
-    val coreVersion = "0.0.7"
+    // dynamic-bot v0.0.13 使用 core 0.0.9，对应插件 API 7.0.0，与 plugin.yml 保持一致。
+    val coreVersion = "0.0.9"
     val kotlinLoggingVersion = "8.0.4"
     val serializationVersion = "1.11.0"
 
