@@ -6,8 +6,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.*
 import top.colter.dynamic.agent.config.isOfficialDeepSeekEndpoint
 import top.colter.dynamic.agent.util.AgentDiagnostics
 import top.colter.dynamic.agent.util.HttpUtils
@@ -33,7 +32,11 @@ class DeepSeekClient(
         .followRedirects(HttpClient.Redirect.NEVER)
         .build()
 
-    suspend fun chat(request: ChatRequest, retries: Int = defaultRetries): Result<ChatResponse> {
+    suspend fun chat(
+        request: ChatRequest,
+        retries: Int = defaultRetries,
+        imageDataUrls: List<String> = emptyList(),
+    ): Result<ChatResponse> {
         currentCoroutineContext().ensureActive()
         val totalAttempts = retries.coerceIn(0, Int.MAX_VALUE - 1) + 1
         val fields = mapOf(
@@ -44,6 +47,7 @@ class DeepSeekClient(
                 "disabled" -> "disabled"
                 else -> "other"
             },
+            "image_count" to imageDataUrls.size,
             "total_attempts" to totalAttempts,
             "timeout_seconds" to requestTimeoutSeconds,
         )
@@ -64,7 +68,8 @@ class DeepSeekClient(
             return configurationFailure("invalid_api_url", "API URL 格式无效，请检查插件中的接口地址。")
         }
         val requestBody = try {
-            HttpUtils.json.encodeToString(ChatRequest.serializer(), request)
+            if (imageDataUrls.isEmpty()) HttpUtils.json.encodeToString(ChatRequest.serializer(), request)
+            else encodeImageRequest(request, imageDataUrls)
         } catch (_: Exception) {
             return configurationFailure("invalid_request", "无法构建 AI 请求，请检查模型及请求配置。")
         }
@@ -130,7 +135,9 @@ class DeepSeekClient(
             }
             val status = response.statusCode()
             if (status !in 200..299) {
-                val failure = httpFailure(status)
+                val failure = if (imageDataUrls.isNotEmpty() && status in setOf(400, 413, 415, 422)) {
+                    imageFailure(status)
+                } else httpFailure(status)
                 AgentDiagnostics.event("agent_ai", "failed", attemptFields + mapOf(
                     "category" to failure.category,
                     "http_status" to status,
@@ -150,6 +157,7 @@ class DeepSeekClient(
                     "http_status" to status,
                     "elapsed_ms" to elapsedMs(),
                 ), warning = true)
+                if (imageDataUrls.isNotEmpty() && failure.category == "api_error") return Result.failure(imageFailure(status))
                 return Result.failure(failure)
             }
             val chatResponse = decoded.result.getOrThrow()
@@ -165,6 +173,33 @@ class DeepSeekClient(
     fun close() {
         // The JDK 17 HttpClient has no close operation.
     }
+}
+
+private fun imageFailure(status: Int) = ApiCallException(
+    "image_rejected", status, when (status) {
+        413 -> "图片请求超过模型服务的大小限制，请压缩图片或减少张数后重发。"
+        415 -> "模型服务不接受该图片格式，请转换格式或切换支持图片的模型。"
+        else -> "模型服务拒绝了图片请求，请检查图片格式及模型是否支持图片输入。"
+    },
+)
+
+// Tool rounds append assistant/tool messages after the current user. Keep history text-only.
+private fun encodeImageRequest(request: ChatRequest, images: List<String>): String {
+    val payload = HttpUtils.json.encodeToJsonElement(request).jsonObject
+    val messages = payload.getValue("messages").jsonArray.toMutableList()
+    val index = request.messages.indexOfLast { it.role == "user" }
+    val blocks = buildJsonArray {
+        addJsonObject {
+            put("type", "text")
+            put("text", request.messages[index].content)
+        }
+        for (image in images) addJsonObject {
+            put("type", "image_url")
+            putJsonObject("image_url") { put("url", image) }
+        }
+    }
+    messages[index] = JsonObject(messages[index].jsonObject + ("content" to blocks))
+    return HttpUtils.json.encodeToString(JsonObject.serializer(), JsonObject(payload + ("messages" to JsonArray(messages))))
 }
 
 /** Only fixed categories and text escape this boundary; upstream bodies and causes may contain secrets. */

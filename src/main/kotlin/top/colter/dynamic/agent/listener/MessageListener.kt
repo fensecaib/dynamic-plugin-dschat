@@ -1,6 +1,9 @@
 package top.colter.dynamic.agent.listener
 
+import java.net.URI
 import org.jetbrains.skia.Image
+import top.colter.dynamic.agent.config.isOfficialDeepSeekEndpoint
+import top.colter.dynamic.core.data.TargetKind
 import top.colter.dynamic.agent.chat.ChatService
 import top.colter.dynamic.agent.chat.PRO_CHAT_MODEL
 import top.colter.dynamic.agent.chat.SessionManager
@@ -105,6 +108,7 @@ class MessageListener(
     private val pluginContext: PluginContext,
     private val cacheUtils: CacheUtils,
     private val fontRegistry: FontRegistry,
+    private val downloadImage: suspend (URI) -> ByteArray = ::downloadQqImage,
 ) {
     suspend fun handle(ctx: IncomingMessageDispatchContext) {
         val atAvailable = config.chatAtAvailable()
@@ -118,7 +122,16 @@ class MessageListener(
         val replyMsgId = ctx.replyToMessageId
 
         val baseKey = SessionManager.SessionKey(targetId = target.stableValue(), senderId = senderId)
+        val addressed = atAvailable && ctx.message.botAccountId?.let { it in ctx.message.mentions } == true
+        val images = if (addressed && config.trigger.enableAtImage && target.kind == TargetKind.GROUP &&
+            ctx.message.platformId.value == "qq-official" && target.platformId == ctx.message.platformId
+        ) ctx.message.segments.filterIsInstance<IncomingMessageSegment.Image>() else emptyList()
+
         if (mentionProPrompt != null) {
+            if (images.isNotEmpty()) {
+                sendText(target, "请去掉 /pro，使用支持图片的模型重新发送。", replyMsgId)
+                return
+            }
             if (mentionProPrompt.isBlank()) sendText(target, "用法: @Bot /pro <问题>", replyMsgId)
             else handleChat(mentionProPrompt, baseKey, target, replyMsgId, model = PRO_CHAT_MODEL)
             return
@@ -137,11 +150,13 @@ class MessageListener(
             }
         } else if (dotaPrompt != null) {
             handleDotaCommand(dotaPrompt, target, senderId, replyMsgId)
-        } else if (msg.isNotBlank()) {
-            val botId = ctx.message.botAccountId
-            if (botId != null && ctx.message.mentions.contains(botId) && atAvailable) {
-                handleChat(msg, baseKey, target, replyMsgId)
+        } else if (addressed && (msg.isNotBlank() || images.isNotEmpty())) {
+            if (images.isNotEmpty() && config.api.model.trim().equals(PRO_CHAT_MODEL, true) &&
+                isOfficialDeepSeekEndpoint(config.api.apiUrl)) {
+                sendText(target, "当前 Pro 模型不支持图片，请改用 deepseek-flash 等支持图片的模型。", replyMsgId)
+                return
             }
+            handleChat(msg.ifBlank { "请描述并分析这条消息中的图片" }, baseKey, target, replyMsgId, images = images)
         }
     }
 
@@ -175,9 +190,12 @@ class MessageListener(
         target: TargetAddress,
         replyMsgId: String,
         model: String = config.api.model,
+        images: List<IncomingMessageSegment.Image> = emptyList(),
     ) {
         pluginContext.launchChatReply(target, replyMsgId, AgentTrace.create("chat_ds", target.platformId.value, config.diagnostics)) {
-            val result = chatService.chat(prompt, sessionKey, model)
+            val result = withQqImages(images, downloadImage) { data ->
+                chatService.chat(prompt, sessionKey, model, data)
+            }
             prepareChatReply(result.content, config.chat.textReplyThreshold, imageConfig, fontRegistry, cacheUtils, platformId = target.platformId.value)
         }
     }

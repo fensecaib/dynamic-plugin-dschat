@@ -13,6 +13,7 @@
 - **Dota2 分析** — 双阵营全分析
 - **Dota2 个人详情** — 先看最近十场明细，再看英雄分布、基准雷达与逐场趋势。代表对局并排展示战绩卡、终局装备和复盘正文
 - **AI 对话** ( 由于需要接入深度求索api, 附赠功能 ) — 多轮对话，支持记忆（轮数/Token/TTL 三层保护），长文本自动渲染为图片
+- **QQ 群识图** — 在同一条消息中 @Bot 并附图，可直接描述图片、解读截图或比较多张图片。
 
 ## 效果演示
 
@@ -75,6 +76,16 @@
 
 除命令外，`@Bot 文本` 也可触发对话（需在配置中开启 `trigger.enableAtTrigger`）。
 
+**QQ 官方群 @Bot 识图**（自 v0.0.15 起默认开启）
+
+1. 在 QQ 官方机器人插件开启 `autoPublishIncoming`。在 DSChat 插件管理的「对话与触发」中确认 AI 对话、@Bot 对话和「启用 QQ 群 @Bot 识图」均已开启。旧配置缺少 `trigger.enableAtImage` 时默认开启，已设置为 `false` 的保持关闭。
+2. 选择支持图片输入的模型，例如 `deepseek-flash`。第三方接口需支持 OpenAI 格式的 `image_url` 数据块和 Base64 data URL。开启后，图片会发送给配置的模型服务，联网工具调用期间也会随本轮请求发送。下一轮只保留文字问答。
+3. 在群内用 QQ 的 @ 功能选中机器人，把问题和图片放在**同一条消息**中。例如 `@Bot 这张截图里哪一步出错了？` 并附截图，或附两张图片问 `@Bot 第一张和第二张分别是什么颜色和形状？`。只 @ 并附图时默认描述和分析图片。
+
+每条最多 3 张，每张不超过 4 MiB，支持 JPEG、PNG、GIF、WebP。目前仅接收 `multimedia.nt.qq.com.cn` 的 HTTPS 图片附件。分开发送、引用旧图、私聊、OneBot、`/ds` 和 `/pro` 均不支持识图。最多同时处理 3 条识图消息，繁忙时会提示稍后重发，文字对话不受此限制。
+
+排查时可先查看 QQ 网关调试日志中图片数量是否正确，例如 `媒体=图片=2`。DSChat 开启诊断后，`stage=qq_images` 和 `event=agent_ai` 的 `image_count` 分别记录收到和提交的图片数量。
+
 群内有多个 Bot 时，可使用 `@指定Bot /pro <问题>` 让被 @ 的 Bot 本次使用 `deepseek-v4-pro` 回答，支持相同的联网搜索及上下文。`/pro` 不区分大小写，与问题之间需有空格；下一次普通 `@Bot <问题>` 恢复默认模型。此入口受 @ 对话开关控制，不依赖命令对话开关，单独发送 `/pro <问题>` 不会触发对话。它不改变 `/ds`、`/dspro` 的全局命令行为。
 
 `/dspro` 仅将本次对话请求的模型切换为 `deepseek-v4-pro`，包括联网工具调用后的后续请求；与 `/ds`、`/chat` 和 @ 对话共享上下文、联网设置及回复方式。下一次 `/ds` 或 @ 对话仍使用配置中的默认模型（默认 `deepseek-flash`）。`/dspro` 为固定指令，不随自定义触发前缀变化，同样受命令对话开关控制。
@@ -93,13 +104,13 @@
 
 ## 安装
 
-插件 v0.0.12 适配 dynamic-bot v0.0.11 的插件 API 5，使用 `dynamic-bot-core:0.0.7` 编译，声明 `apiVersion: 5.0.0`。
+插件 v0.0.15 适配 dynamic-bot v0.0.11 的插件 API 5，使用 `dynamic-bot-core:0.0.7` 编译，声明 `apiVersion: 5.0.0`。
 
 ```powershell
 .\gradlew.bat fatJar
 ```
 
-将 `build/libs/dynamic-bot-agent-0.0.12-all.jar` 放入宿主 `plugins/` 目录，替换旧版插件 JAR，再启动或重启 dynamic-bot。升级时保留原有插件配置和数据。
+从 [GitHub Releases](https://github.com/fensecaib/dynamic-plugin-dschat/releases/latest) 下载 `-all.jar`，或使用本地构建的 `build/libs/dynamic-bot-agent-0.0.15-all.jar`。将它放入宿主 `plugins/` 目录，替换旧版插件 JAR，再启动或重启 dynamic-bot。升级时保留原有插件配置和数据。
 
 ## 配置
 
@@ -119,6 +130,7 @@
 | | 上下文 Token 限制 | NUMBER | 超限自动踢出早期轮次 |
 | **触发** | 触发前缀 | TEXT | 默认 `/ds` |
 | | @Bot 触发 | BOOLEAN | 开启后 @Bot 即可对话 |
+| | 启用 QQ 群 @Bot 识图 | BOOLEAN | 默认开启，将当前消息的图片发送给配置的模型服务，可随时关闭 |
 | **搜索** | 启用联网搜索 | BOOLEAN | 默认开启，按需使用 DeepSeek Search 和 Fetch |
 | | 联网搜索官方 API Key | SECRET | 选填；官方聊天地址可复用聊天 Key，第三方聊天服务需单独填写 DeepSeek 官方 Key |
 | | 启用备用联网链路 | BOOLEAN | 默认关闭；开启后允许 Exa → Parallel → DuckDuckGo 补查 |

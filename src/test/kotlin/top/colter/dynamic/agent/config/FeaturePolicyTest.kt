@@ -17,6 +17,7 @@ class FeaturePolicyTest {
         assertTrue(fields.any { it.path == "chat.enabled" })
         assertTrue(fields.any { it.path == "trigger.enableCommandTrigger" })
         assertTrue(fields.any { it.path == "trigger.enableAtTrigger" })
+        assertEquals("对话与触发", fields.single { it.path == "trigger.enableAtImage" }.section)
         assertFalse(fields.any { field ->
             listOf(field.path, field.label, field.section, field.description).any { value ->
                 listOf("grok", "tavily").any { value.contains(it, ignoreCase = true) }
@@ -40,6 +41,16 @@ class FeaturePolicyTest {
         assertTrue(old.dota2.enableAnalysis)
         assertFalse(old.dota2.enableBinding)
         assertNull(old.chatCommandUnavailable())
+    }
+
+    @Test
+    fun `QQ image input defaults on for new and old configs and respects explicit opt out`() {
+        assertTrue(AgentPluginConfig().trigger.enableAtImage)
+        val old = Json.decodeFromString<AgentPluginConfig>("""{"trigger":{"triggerPrefix":"/ask"}}""")
+        assertTrue(old.trigger.enableAtImage)
+        val disabled = Json.decodeFromString<AgentPluginConfig>("""{"trigger":{"enableAtImage":false}}""")
+        assertFalse(normalizeAgentConfig(disabled).trigger.enableAtImage)
+        assertTrue(disabled.trigger.enableAtTrigger)
     }
 
     @Test

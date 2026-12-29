@@ -44,6 +44,7 @@ data class TriggerConfig(
     val triggerPrefix: String = "/ds",
     val enableAtTrigger: Boolean = true,
     val enableCommandTrigger: Boolean = true,
+    val enableAtImage: Boolean = true,
 )
 
 @Serializable

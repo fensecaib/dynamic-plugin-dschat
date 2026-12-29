@@ -2,6 +2,10 @@ package top.colter.dynamic.agent.command
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import java.net.URI
+import java.util.Base64
+import top.colter.dynamic.agent.listener.downloadQqImage
 import top.colter.dynamic.agent.LiveCommandHandler
 import top.colter.dynamic.agent.chat.ChatService
 import top.colter.dynamic.agent.chat.SessionManager
@@ -31,6 +35,121 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
 
 class FeatureDispatchTest {
+    private fun image(path: String) = IncomingMessageSegment.Image(file = "hidden.png",
+        url = "//multimedia.nt.qq.com.cn/img/$path?sig=secret%2B123&x=2")
+
+    @Test fun `QQ group images stay on this user through tool calls only`() = runBlocking {
+        Fixture(executeTasks = true).use { f ->
+            f.useTool = true
+            val listener = f.listener(f.visionConfig)
+            val question = "第一张和第二张分别是什么颜色？"
+            val ctx = f.qq(question, image("a"), image("b"))
+            listener.handle(ctx)
+            assertEquals("测试回答", f.awaitReply(1))
+            assertEquals(ctx.message.target.copy(accountId = "bot") to "reply", f.deliveries.single())
+            assertEquals(listOf("/img/a", "/img/b", "/model", "/model"), f.paths)
+            assertEquals(2, f.downloads.size)
+            assertTrue(f.downloads.all { it.scheme == "https" && it.rawQuery == "sig=secret%2B123&x=2" })
+            for (messages in f.modelBodies) {
+                val user = messages.single { it.jsonObject["role"] == JsonPrimitive("user") }
+                val blocks = user.jsonObject.getValue("content").jsonArray
+                assertEquals(3, blocks.size)
+                assertEquals(JsonPrimitive(question), blocks.first().jsonObject["text"])
+                for ((i, block) in blocks.drop(1).withIndex()) {
+                    assertEquals(JsonPrimitive("image_url"), block.jsonObject["type"])
+                    val url = block.jsonObject.getValue("image_url").jsonObject.getValue("url").jsonPrimitive.content
+                    assertTrue(url.startsWith("data:image/png;base64,"))
+                    assertContentEquals(f.png[i], Base64.getDecoder().decode(url.substringAfter(',')))
+                }
+                assertFalse(messages.toString().contains("secret"))
+            }
+            assertEquals(JsonPrimitive("tool"), f.modelBodies.last().last().jsonObject["role"])
+            listener.handle(f.qq("继续"))
+            f.awaitReply(2)
+            assertEquals("custom-vision", f.requests.single().model)
+            assertEquals(listOf(question, "测试回答", "继续"), f.requests.single().messages.drop(1).map { it.content })
+            assertFalse(f.modelBodies.last().toString().contains("base64"))
+        }
+    }
+
+    @Test fun `QQ NonText uses default prompt and image rejection stays private`() = runBlocking {
+        Fixture(executeTasks = true).use { f ->
+            val listener = f.listener(f.visionConfig)
+            listener.handle(f.qq("", image("a")))
+            assertEquals("测试回答", f.awaitReply(1))
+            val blocks = f.modelBodies.single().last().jsonObject.getValue("content").jsonArray
+            assertEquals(JsonPrimitive("请描述并分析这条消息中的图片"), blocks.first().jsonObject["text"])
+            assertEquals(2, blocks.size)
+            f.modelStatus = 400
+            listener.handle(f.qq("看图", image("b")))
+            assertContains(f.awaitReply(2), "拒绝了图片")
+            assertFalse(f.sent.last().contains("private"))
+            assertEquals(2, f.modelBodies.size)
+        }
+    }
+
+    @Test fun `only enabled and addressed official group attachments are admitted`() = withFixture { f ->
+        val config = f.visionConfig
+        val listener = f.listener(config)
+        val img = image("a")
+        val pure = f.qq("", img)
+        listener.handle(f.qq("@bot", img, mention = false))
+        listener.handle(f.qq("看图", img, bot = "other"))
+        listener.handle(f.qq("", img, kind = TargetKind.USER))
+        listener.handle(f.qq("", IncomingMessageSegment.Reply("old")))
+        listener.handle(f.incoming("", true, segments = listOf(img)))
+        listener.handle(f.qq("/ds 看图", img).copy(intent = IncomingMessageIntent.Command))
+        f.listener(config.copy(trigger = config.trigger.copy(enableAtImage = false))).handle(pure)
+        f.listener(config.copy(trigger = config.trigger.copy(enableAtTrigger = false))).handle(pure)
+        listener.handle(f.qq("/pro 看图", img).copy(intent = IncomingMessageIntent.Command))
+        assertContains(f.sent.single(), "去掉 /pro")
+        f.listener(config.copy(api = ApiConfig(apiKey = "local-test", model = "deepseek-v4-pro"))).handle(pure)
+        assertContains(f.sent.last(), "不支持图片")
+        assertEquals(2, f.sent.size)
+        f.assertNoWork()
+    }
+
+    @Test fun `disabling QQ vision keeps text chat and commands without downloading attachments`() = runBlocking {
+        Fixture(executeTasks = true).use { f ->
+            val config = f.visionConfig
+            val disabled = f.listener(config.copy(trigger = config.trigger.copy(enableAtImage = false)))
+            disabled.handle(f.qq("只问文字", image("a")))
+            assertEquals("测试回答", f.awaitReply(1))
+            val listener = f.listener(config)
+            listener.handle(f.qq("/ds 普通指令", image("b")))
+            assertEquals("测试回答", f.awaitReply(2))
+            assertEquals(listOf("只问文字", "普通指令"), f.requests.map { it.messages.last().content })
+            assertTrue(f.downloads.isEmpty())
+        }
+    }
+
+    @Test fun `invalid QQ attachments fail once without forwarding partial input`() = runBlocking {
+        Fixture(executeTasks = true).use { f ->
+            val listener = f.listener(f.visionConfig)
+            val img = image("a")
+            val cases = listOf(
+                f.qq("看", IncomingMessageSegment.Image(file = "local.png")) to "缺少",
+                f.qq("看", img.copy(url = "https://multimedia.nt.qq.com.cn.invalid/secret")) to "可信",
+                f.qq("看", img.copy(url = "http://multimedia.nt.qq.com.cn/secret")) to "可信",
+                f.qq("看", img.copy(url = "https://user@multimedia.nt.qq.com.cn/secret")) to "可信",
+                f.qq("看", img.copy(url = "https://multimedia.nt.qq.com.cn:8443/secret")) to "可信",
+                f.qq("看", img.copy(url = "https://multimedia.nt.qq.com.cn/bad url")) to "无效",
+                f.qq("看", img, img, img, img) to "最多",
+                f.qq("看", image("expired")) to "失效",
+                f.qq("看", image("redirect")) to "下载失败",
+                f.qq("看", image("big")) to "4 MiB",
+                f.qq("看", img, image("fake")) to "格式",
+            )
+            for ((i, case) in cases.withIndex()) {
+                listener.handle(case.first)
+                val reply = f.awaitReply(i + 1)
+                assertContains(reply, case.second)
+                assertFalse(reply.contains("secret") || reply.contains("private") || reply.contains("base64"))
+            }
+            assertEquals(listOf("/img/expired", "/img/redirect", "/img/big", "/img/a", "/img/fake"), f.paths)
+        }
+    }
+
     private val analysisCommands = listOf("战报", "深度战报", "分析", "个人详情", "深度个人详情")
 
     @Test fun `host Pro handler sends Pro model and default handler keeps configured model`() = runBlocking {
@@ -402,6 +521,17 @@ class FeatureDispatchTest {
     }
 
     private class Fixture(executeTasks: Boolean = false) : AutoCloseable {
+        val modelBodies = CopyOnWriteArrayList<JsonArray>()
+        val deliveries = CopyOnWriteArrayList<Pair<TargetAddress, String?>>()
+        val downloads = CopyOnWriteArrayList<URI>()
+        var useTool = false
+        val png by lazy {
+            listOf(0xff0000, 0x0000ff).map { color ->
+                val image = java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB)
+                image.setRGB(0, 0, color)
+                java.io.ByteArrayOutputStream().apply { javax.imageio.ImageIO.write(image, "png", this) }.toByteArray()
+            }
+        }
         val paths = CopyOnWriteArrayList<String>()
         val requests = CopyOnWriteArrayList<ChatRequest>()
         val sent = CopyOnWriteArrayList<String>()
@@ -409,15 +539,38 @@ class FeatureDispatchTest {
         val dispatcher = RecordingDispatcher(executeTasks)
         private val job = SupervisorJob()
         private val dir = Files.createTempDirectory("feature-dispatch-")
-        private var modelStatus = 200
+        var modelStatus = 200
         private var globalIcon: Image? = null
         private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { exchange ->
                 val path = exchange.requestURI.path
                 paths += path
                 val requestBody = exchange.requestBody.readBytes().toString(Charsets.UTF_8)
-                if (path == "/model") requests += HttpUtils.json.decodeFromString(ChatRequest.serializer(), requestBody)
+                if (path.startsWith("/img/")) {
+                    val bytes = when (path) {
+                        "/img/a" -> png[0]
+                        "/img/b" -> png[1]
+                        "/img/big" -> ByteArray(4 * 1024 * 1024 + 1)
+                        else -> "private-upstream-body".toByteArray()
+                    }
+                    if (path == "/img/redirect") exchange.responseHeaders.add("Location", "/img/a")
+                    exchange.sendResponseHeaders(when (path) {
+                        "/img/redirect" -> 302
+                        "/img/expired" -> 403
+                        else -> 200
+                    }, 0)
+                    exchange.responseBody.use { it.write(bytes) }
+                    return@createContext
+                }
+                if (path == "/model") {
+                    val messages = HttpUtils.json.parseToJsonElement(requestBody).jsonObject.getValue("messages").jsonArray
+                    modelBodies += messages
+                    if (messages.none { it.jsonObject["content"] is JsonArray })
+                        requests += HttpUtils.json.decodeFromString(ChatRequest.serializer(), requestBody)
+                }
                 val body = when {
+                    path == "/model" && useTool && modelBodies.size == 1 ->
+                        """{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"time","type":"function","function":{"name":"current_time","arguments":"{}"}}]}}]}"""
                     path == "/model" && modelStatus == 200 -> """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"测试回答"}}]}"""
                     path == "/model" -> "private-upstream-body"
                     path.startsWith("/opendota/matches/") -> """
@@ -451,6 +604,7 @@ class FeatureDispatchTest {
             taskScheduler = unused(), sourceUpdatePublisher = unused(), sourceStateStore = unused(), subscriptionQueryService = unused(),
             messagePublisher = object : PluginMessagePublisher {
                 override suspend fun sendBatches(targets: List<TargetAddress>, batches: List<MessageBatch>, renderVariant: String?, options: PluginMessagePublishOptions): PluginMessagePublishResult {
+                    deliveries.add(targets.single() to options.replyToMessageId)
                     sentContent += batches.flatMap { it.content }
                     sent += batches.flatMap { it.content }.map { it.fallbackText }
                     return PluginMessagePublishResult(accepted = true)
@@ -467,7 +621,10 @@ class FeatureDispatchTest {
         fun listener(config: AgentPluginConfig): MessageListener {
             val sessions = SessionManager(config.chat)
             val ds = DeepSeekClient(config.api.apiKey, config.api.apiUrl, maxRetries = config.api.maxRetries)
-            return MessageListener(config, ChatService(config, ds, sessions), sessions, dota, ds, config.image, context, cache, fonts)
+            return MessageListener(config, ChatService(config, ds, sessions), sessions, dota, ds, config.image, context, cache, fonts) { uri ->
+                downloads += uri
+                downloadQqImage(URI(modelUrl).resolve(uri.rawPath))
+            }
         }
 
         suspend fun command(handlers: List<CommandHandler>, name: String, args: List<String>) = handlers.single { it.spec.path == listOf(name) }.handle(invocation(name, args))
@@ -476,6 +633,22 @@ class FeatureDispatchTest {
             sourcePlugin = "test", context = CommandContext(target, "user"), rawText = "/$name ${args.joinToString(" ")}",
             traceId = "trace", replyToMessageId = "reply", tokens = listOf(name) + args, matchedPath = listOf(name), args = args, role = CommandRole.USER,
         )
+
+        val visionConfig = config.copy(api = config.api.copy(apiKey = "local-test", model = "custom-vision"))
+        fun qq(text: String, vararg images: IncomingMessageSegment, mention: Boolean = true, bot: String = "bot",
+               kind: TargetKind = TargetKind.GROUP): IncomingMessageDispatchContext {
+            val target = TargetAddress.of("qq-official", kind, "group")
+            val ctx = incoming(text, mention, bot, images.toList())
+            return ctx.copy(message = ctx.message.copy(target = target, platformId = target.platformId),
+                commandContext = ctx.commandContext.copy(target = target),
+                intent = if (text.isBlank()) IncomingMessageIntent.NonText else IncomingMessageIntent.PlainText)
+        }
+
+        suspend fun awaitReply(count: Int): String {
+            withTimeout(10000) { while (sent.size < count) delay(10) }
+            assertEquals(count, deliveries.size)
+            return sent.last()
+        }
 
         fun incoming(text: String, mention: Boolean = false, botId: String = "bot", segments: List<IncomingMessageSegment> = emptyList()): IncomingMessageDispatchContext {
             val message = IncomingMessage(platformId = PlatformId.of("qq"), target = target, senderId = "user", botAccountId = botId, text = text, mentions = if (mention) setOf("bot") else emptySet(), segments = segments)

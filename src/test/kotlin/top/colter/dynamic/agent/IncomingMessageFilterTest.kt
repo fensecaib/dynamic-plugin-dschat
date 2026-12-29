@@ -34,6 +34,7 @@ class IncomingMessageFilterTest {
 
     @Test fun `links and commands reach listener for selective mention admission`() {
         val filter = DynamicAgentPlugin().incomingMessageFilter
+        assertTrue(filter.matches(incoming(IncomingMessageIntent.NonText, text = "", mention = true)))
         assertTrue(filter.matches(incoming(IncomingMessageIntent.LinkText)))
         assertTrue(filter.matches(incoming(IncomingMessageIntent.PlainText)))
         assertTrue(filter.matches(incoming(IncomingMessageIntent.Command, text = "/pro 问题", mention = true)))

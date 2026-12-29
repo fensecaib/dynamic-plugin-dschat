@@ -21,6 +21,7 @@ class ChatService(
         prompt: String,
         sessionKey: SessionManager.SessionKey,
         model: String = config.api.model,
+        imageDataUrls: List<String> = emptyList(),
     ): ChatResult {
         val systemPrompt = config.chat.systemPrompt
         // Capture this conversation before waiting on the model or running its tools.
@@ -34,7 +35,7 @@ class ChatService(
         val content = runChatSearch(
             messages, agent, model, config.chat.maxTokens, budget,
             if (config.webSearch.enabled) 30000L else config.api.requestTimeoutSeconds.coerceIn(10, 300) * 1000L,
-        ) { request -> dsClient.chat(request) }
+        ) { request -> dsClient.chat(request, imageDataUrls = imageDataUrls) }
 
         // The manager applies the current memory policy, including changes during this request.
         sessionManager.saveTurn(sessionKey, turn, prompt, content)
